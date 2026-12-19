@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 
 // --- Sentry Initialisierung (GANZ OBEN, nach dotenv) ---
 const Sentry = require("@sentry/node");
@@ -18,7 +18,7 @@ Sentry.init({
 const express = require('express');
 const cors = require('cors');
 const pino = require('pino'); // Logging library
-const rateLimit = require('express-rate-limit'); // Rate limiting middleware
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit'); // Rate limiting middleware
 
 // Import local modules
 const { initializeMaxMind } = require('./maxmind'); // MaxMind DB initialization
@@ -63,11 +63,11 @@ app.set('trust proxy', parseInt(process.env.TRUST_PROXY_COUNT || '2', 10)); // A
 // Apply a general limiter to most routes
 const generalLimiter = rateLimit({
     windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || (5 * 60 * 1000).toString(), 10), // Default 5 minutes
-    max: parseInt(process.env.RATE_LIMIT_MAX || (process.env.NODE_ENV === 'production' ? '20' : '200'), 10), // Requests per window per IP
+    limit: parseInt(process.env.RATE_LIMIT_MAX || (process.env.NODE_ENV === 'production' ? '20' : '200'), 10), // Requests per window per IP
     standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers
     legacyHeaders: false, // Disable the `X-RateLimit-*` headers
     message: { success: false, error: 'Too many requests from this IP, please try again after a while' },
-    keyGenerator: (req, res) => req.ip, // Use client IP address from Express
+    keyGenerator: (req) => ipKeyGenerator(req.ip), // Use client IP address from Express
     handler: (req, res, next, options) => {
         logger.warn({ ip: req.ip, route: req.originalUrl }, 'Rate limit exceeded');
         Sentry.captureMessage('Rate limit exceeded', {
@@ -83,10 +83,10 @@ const generalLimiter = rateLimit({
 // ~40 requests, which would blow through the general limiter immediately.
 const echoLimiter = rateLimit({
     windowMs: parseInt(process.env.ECHO_RATE_LIMIT_WINDOW_MS || (60 * 1000).toString(), 10), // Default 1 minute
-    max: parseInt(process.env.ECHO_RATE_LIMIT_MAX || '400', 10),
+    limit: parseInt(process.env.ECHO_RATE_LIMIT_MAX || '400', 10),
     standardHeaders: true,
     legacyHeaders: false,
-    keyGenerator: (req, res) => req.ip,
+    keyGenerator: (req) => ipKeyGenerator(req.ip),
     handler: (req, res, next, options) => {
         res.status(options.statusCode).send(options.message);
     }
@@ -95,10 +95,10 @@ const echoLimiter = rateLimit({
 // Dedicated, stricter limiter for the bandwidth-heavy speedtest endpoints.
 const speedtestLimiter = rateLimit({
     windowMs: parseInt(process.env.SPEEDTEST_RATE_LIMIT_WINDOW_MS || (10 * 60 * 1000).toString(), 10), // Default 10 minutes
-    max: parseInt(process.env.SPEEDTEST_RATE_LIMIT_MAX || '10', 10),
+    limit: parseInt(process.env.SPEEDTEST_RATE_LIMIT_MAX || '10', 10),
     standardHeaders: true,
     legacyHeaders: false,
-    keyGenerator: (req, res) => req.ip,
+    keyGenerator: (req) => ipKeyGenerator(req.ip),
     handler: (req, res, next, options) => {
         res.status(options.statusCode).send(options.message);
     }

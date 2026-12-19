@@ -22,43 +22,43 @@ function isValidIp(ip) {
     return ipVersion === 4 || ipVersion === 6;
 }
 
+// Non-public ranges that must never be probed (SSRF protection).
+const restrictedRanges = new net.BlockList();
+[
+    ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+    ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24],
+    ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
+    ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+].forEach(([addr, prefix]) => restrictedRanges.addSubnet(addr, prefix, 'ipv4'));
+[
+    ['::', 128], ['::1', 128], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64],
+    ['2001::', 32], ['2001:db8::', 32], ['2002::', 16], ['fc00::', 7], ['fe80::', 10],
+    ['fec0::', 10], ['ff00::', 8],
+].forEach(([addr, prefix]) => restrictedRanges.addSubnet(addr, prefix, 'ipv6'));
+
 /**
- * Prüft, ob eine IP-Adresse im privaten, Loopback- oder Link-Local-Bereich liegt.
- * @param {string} ip - Die zu prüfende IP-Adresse (bereits validiert).
- * @returns {boolean} True, wenn die IP privat/lokal ist, sonst false.
+ * Prüft, ob eine IP-Adresse privat, Loopback, Link-Local, Multicast oder sonst reserviert ist.
+ * Unparsbare Eingaben gelten als eingeschränkt (fail closed).
+ * @param {string} ip - Die zu prüfende IP-Adresse.
+ * @returns {boolean} True, wenn die IP nicht öffentlich ist, sonst false.
  */
 function isPrivateIp(ip) {
-    if (!ip) return false;
+    if (!ip || typeof ip !== 'string') return false;
+    ip = ip.trim();
 
-    // Normalize IPv6-mapped IPv4 addresses (e.g., ::ffff:192.168.1.1 -> 192.168.1.1)
-    if (ip.startsWith('::ffff:')) {
-        ip = ip.substring(7);
+    const version = net.isIP(ip);
+    if (version === 0) return true;
+    if (version === 4) return restrictedRanges.check(ip, 'ipv4');
+
+    // IPv4-mapped IPv6 (::ffff:a.b.c.d and ::ffff:7f00:1): BlockList.check maps these
+    // onto the IPv4 rules, but check explicitly so both notations are covered.
+    const mapped = ip.match(/^::ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/i);
+    if (mapped) {
+        if (mapped[1]) return restrictedRanges.check(mapped[1], 'ipv4');
+        const hi = parseInt(mapped[2], 16), lo = parseInt(mapped[3], 16);
+        return restrictedRanges.check(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`, 'ipv4');
     }
-
-    const ipVersion = net.isIP(ip);
-
-    if (ipVersion === 4) {
-        const parts = ip.split('.').map(Number);
-        return (
-            parts[0] === 10 || // 10.0.0.0/8
-            (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) || // 172.16.0.0/12
-            (parts[0] === 192 && parts[1] === 168) || // 192.168.0.0/16
-            parts[0] === 127 || // 127.0.0.0/8 (Loopback)
-            (parts[0] === 169 && parts[1] === 254) || // 169.254.0.0/16 (Link-local)
-            // Block 0.0.0.0 (Commonly "Any" or "Current Network")
-            (parts[0] === 0 && parts[1] === 0 && parts[2] === 0 && parts[3] === 0)
-        );
-    } else if (ipVersion === 6) {
-        const lowerCaseIp = ip.toLowerCase();
-        return (
-            lowerCaseIp === '::1' || // ::1/128 (Loopback)
-            lowerCaseIp === '::' || // ::/128 (Unspecified)
-            lowerCaseIp.startsWith('fc') || lowerCaseIp.startsWith('fd') || // fc00::/7 (Unique Local)
-            lowerCaseIp.startsWith('fe8') || lowerCaseIp.startsWith('fe9') || // fe80::/10 (Link-local)
-            lowerCaseIp.startsWith('fea') || lowerCaseIp.startsWith('feb')
-        );
-    }
-    return false;
+    return restrictedRanges.check(ip, 'ipv6');
 }
 
 /**
@@ -294,6 +294,8 @@ function checkPort(port, host, timeout = 2000) {
         5432: 'PostgreSQL', 5900: 'VNC', 8080: 'HTTP-Alt', 8443: 'HTTPS-Alt'
     };
     const service = commonPorts[port] || 'Unknown';
+
+    if (typeof host === 'string') host = host.trim();
 
     // Validate before any network operation — throw so CodeQL tracks this as a hard barrier
     if (!isValidIp(host) || isPrivateIp(host)) {

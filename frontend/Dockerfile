@@ -1,5 +1,5 @@
 # Stage 1: Build CSS (Tailwind) + self-host vendor assets (Leaflet/D3/fonts)
-FROM node:24-alpine AS builder
+FROM node:26-alpine AS builder
 
 WORKDIR /app
 
@@ -12,7 +12,7 @@ COPY scripts/ ./scripts/
 RUN npm run build
 
 # Stage 2: Production Environment using Nginx
-FROM nginx:1.31.0-alpine
+FROM nginx:alpine
 
 # Arbeitsverzeichnis im Container (optional, aber gute Praxis)
 WORKDIR /usr/share/nginx/html
